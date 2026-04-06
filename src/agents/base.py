@@ -1,6 +1,7 @@
 """基础Agent类
 
-所有Agent的父类，封装Claude API调用、流式输出、Token追踪。
+所有Agent的父类，封装LLM API调用、流式输出、Token追踪。
+通过 LLMRouter 支持 Anthropic、OpenAI 兼容（vLLM / Ollama）等多后端。
 """
 
 from __future__ import annotations
@@ -8,9 +9,8 @@ from __future__ import annotations
 import os
 from typing import AsyncGenerator, Optional
 
-import anthropic
-
 from ..config import get_settings
+from ..llm.router import LLMRouter
 from ..middleware.token_tracker import TokenTracker
 
 
@@ -18,14 +18,11 @@ class BaseAgent:
     """Agent基类
 
     提供：
-    - Claude API客户端（单例）
+    - 通过 LLMRouter 自动选择 LLM 后端
     - 流式和非流式调用
     - Token用量自动记录
     - 系统提示词管理
     """
-
-    # 类级别共享客户端
-    _client: Optional[anthropic.AsyncAnthropic] = None
 
     def __init__(
         self,
@@ -48,20 +45,16 @@ class BaseAgent:
             max_tokens if max_tokens is not None else _s.agents.base_default
         )
 
-    @classmethod
-    def get_client(cls) -> anthropic.AsyncAnthropic:
-        """获取或创建异步Anthropic客户端"""
-        if cls._client is None:
-            key = get_settings().effective_anthropic_api_key()
-            cls._client = anthropic.AsyncAnthropic(api_key=key)
-        return cls._client
+    def _get_provider(self):
+        """获取当前Agent对应的LLM Provider"""
+        return LLMRouter.instance().get_provider(self.name)
 
     async def invoke(
         self,
         messages: list[dict],
         temperature: float = 0.7,
     ) -> tuple[str, dict]:
-        """非流式调用Claude API
+        """非流式调用LLM API
 
         Args:
             messages: 消息列表 [{"role": "user", "content": "..."}]
@@ -70,26 +63,14 @@ class BaseAgent:
         Returns:
             (响应文本, usage字典)
         """
-        client = self.get_client()
-        response = await client.messages.create(
-            model=self.model,
-            max_tokens=self.max_tokens,
+        provider = self._get_provider()
+        text, usage = await provider.invoke(
             system=self.system_prompt,
             messages=messages,
+            model=self.model,
+            max_tokens=self.max_tokens,
             temperature=temperature,
         )
-
-        text = ""
-        for block in response.content:
-            if block.type == "text":
-                text += block.text
-
-        usage = {
-            "input_tokens": response.usage.input_tokens,
-            "output_tokens": response.usage.output_tokens,
-            "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0) or 0,
-            "cache_creation_input_tokens": getattr(response.usage, "cache_creation_input_tokens", 0) or 0,
-        }
 
         if self.token_tracker:
             self.token_tracker.record(self.name, usage, self.model)
@@ -101,7 +82,7 @@ class BaseAgent:
         messages: list[dict],
         temperature: float = 0.7,
     ) -> AsyncGenerator[str, None]:
-        """流式调用Claude API
+        """流式调用LLM API
 
         逐个token产出文本，结束后自动记录用量。
 
@@ -112,37 +93,19 @@ class BaseAgent:
         Yields:
             文本片段
         """
-        client = self.get_client()
-        usage = {
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "cache_read_input_tokens": 0,
-            "cache_creation_input_tokens": 0,
-        }
+        provider = self._get_provider()
 
-        async with client.messages.stream(
-            model=self.model,
-            max_tokens=self.max_tokens,
+        async for chunk in provider.stream(
             system=self.system_prompt,
             messages=messages,
+            model=self.model,
+            max_tokens=self.max_tokens,
             temperature=temperature,
-        ) as stream:
-            async for text in stream.text_stream:
-                yield text
-
-            # 流结束后获取完整usage
-            final_message = await stream.get_final_message()
-            usage["input_tokens"] = final_message.usage.input_tokens
-            usage["output_tokens"] = final_message.usage.output_tokens
-            usage["cache_read_input_tokens"] = getattr(
-                final_message.usage, "cache_read_input_tokens", 0
-            ) or 0
-            usage["cache_creation_input_tokens"] = getattr(
-                final_message.usage, "cache_creation_input_tokens", 0
-            ) or 0
+        ):
+            yield chunk
 
         if self.token_tracker:
-            self.token_tracker.record(self.name, usage, self.model)
+            self.token_tracker.record(self.name, provider.last_usage, self.model)
 
     async def invoke_with_tools(
         self,
@@ -150,7 +113,7 @@ class BaseAgent:
         tools: list[dict],
         temperature: float = 0.7,
     ) -> tuple[list[dict], dict]:
-        """带工具调用的Claude API调用
+        """带工具调用的LLM API调用
 
         用于需要结构化输出的场景（如技能鉴定结果）。
 
@@ -162,37 +125,17 @@ class BaseAgent:
         Returns:
             (content_blocks, usage字典)
         """
-        client = self.get_client()
-        response = await client.messages.create(
-            model=self.model,
-            max_tokens=self.max_tokens,
+        provider = self._get_provider()
+        blocks, usage = await provider.invoke_with_tools(
             system=self.system_prompt,
             messages=messages,
             tools=tools,
+            model=self.model,
+            max_tokens=self.max_tokens,
             temperature=temperature,
         )
 
-        usage = {
-            "input_tokens": response.usage.input_tokens,
-            "output_tokens": response.usage.output_tokens,
-            "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0) or 0,
-            "cache_creation_input_tokens": getattr(response.usage, "cache_creation_input_tokens", 0) or 0,
-        }
-
         if self.token_tracker:
             self.token_tracker.record(self.name, usage, self.model)
-
-        # 返回所有内容块
-        blocks = []
-        for block in response.content:
-            if block.type == "text":
-                blocks.append({"type": "text", "text": block.text})
-            elif block.type == "tool_use":
-                blocks.append({
-                    "type": "tool_use",
-                    "id": block.id,
-                    "name": block.name,
-                    "input": block.input,
-                })
 
         return blocks, usage

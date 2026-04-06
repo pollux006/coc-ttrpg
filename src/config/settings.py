@@ -83,6 +83,35 @@ class APIConfig(BaseModel):
     version: str = "0.1.0"
 
 
+class ProviderConfig(BaseModel):
+    """Single LLM provider definition (Anthropic, vLLM, Ollama, etc.)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: str = "anthropic"  # "anthropic" | "openai_compatible"
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    default_model: Optional[str] = None
+
+
+class RoutingConfig(BaseModel):
+    """Which provider each agent should use."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    default: str = "claude"
+    agents: dict[str, str] = Field(default_factory=dict)
+
+
+class ProvidersConfig(BaseModel):
+    """Top-level providers + routing block."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
+
+
 class AppSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -94,6 +123,7 @@ class AppSettings(BaseModel):
     session: SessionConfig = Field(default_factory=SessionConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     api: APIConfig = Field(default_factory=APIConfig)
+    providers: Optional[ProvidersConfig] = None
 
     @property
     def project_root(self) -> Path:
@@ -137,10 +167,40 @@ def _load_raw_from_yaml() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _apply_env_provider_overrides(settings: AppSettings) -> None:
+    """Auto-register a local LLM provider if LOCAL_LLM_BASE_URL is set in env.
+
+    This lets users configure a local LLM by just adding two lines to .env
+    instead of editing app.yaml.
+    """
+    base_url = os.getenv("LOCAL_LLM_BASE_URL")
+    if not base_url:
+        return
+
+    local_model = os.getenv("LOCAL_LLM_MODEL")
+    local_provider = ProviderConfig(
+        type="openai_compatible",
+        base_url=base_url,
+        api_key=os.getenv("LOCAL_LLM_API_KEY", "none"),
+        default_model=local_model,
+    )
+
+    if settings.providers is None:
+        settings.providers = ProvidersConfig()
+
+    settings.providers.providers["local"] = local_provider
+
+    # If no Anthropic API key is available, default to local
+    if not settings.effective_anthropic_api_key():
+        settings.providers.routing.default = "local"
+
+
 @lru_cache
 def get_settings() -> AppSettings:
     raw = _load_raw_from_yaml()
-    return AppSettings.model_validate(raw)
+    settings = AppSettings.model_validate(raw)
+    _apply_env_provider_overrides(settings)
+    return settings
 
 
 def reset_settings() -> None:

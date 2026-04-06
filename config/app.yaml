@@ -17,27 +17,29 @@ llm:
   api_key: null
 
 # ---- 各 Agent 单次回复的 max_tokens 上限（越大越长，费用与延迟越高）----
+# 注意：本地模型上下文窗口有限（如 8192 tokens），需确保 input + output 不超上限。
+# 如使用小上下文模型，建议同时降低 context.builder_max_tokens。
 agents:
   # BaseAgent 未单独指定时使用的默认输出上限
-  base_default: 4096
+  base_default: 2048
   # 守密人（分类/叙事等仍走 GameMasterAgent 的路径）
-  game_master: 2048
-  # 场景守密人：环境、情节描写（需要足够空间完成完整叙事段落）
-  scene_keeper: 4096
+  game_master: 1024
+  # 场景守密人：环境、情节描写
+  scene_keeper: 2048
   # NPC 守密人：单 NPC 对话与短动作
-  npc_keeper: 2000
+  npc_keeper: 1024
   # 技能检定结果的叙事包装、难度建议等
-  skill_check: 2000
+  skill_check: 512
   # 战斗过程与结果的叙事描写
-  combat: 1000
+  combat: 512
   # 记忆整理：从叙事中抽取事实/NPC 记忆/地点定稿 JSON
-  memory_curator: 4000
+  memory_curator: 1024
   # 角色创建与卡面相关的 LLM 辅助
-  character_mgr: 5000
+  character_mgr: 1024
   # 从种子生成完整模组文案
-  story_gen: 20000
+  story_gen: 4096
   # 模组文档导入为结构化 StoryModule
-  module_loader: 20000
+  module_loader: 4096
   # 总 KP 监督路由：用 Haiku 判断本轮走旁白还是 NPC 专线（解析失败则回退规则）
   keeper_supervisor_enabled: true
   keeper_supervisor_model: claude-haiku-4-5-20251001
@@ -46,9 +48,10 @@ agents:
 # ---- 上下文窗口与摘要（与守密人 system 外的拼装、历史压缩相关）----
 context:
   # ContextBuilder 组装「场景/模组/角色/近期叙事」时的 token 预算估算上限（粗略按字折算）
-  builder_max_tokens: 20000
+  # 本地小模型（8K 上下文）建议 3000-4000；Claude 等大模型可用 20000+
+  builder_max_tokens: 4000
   # summarize_narrative 调用 API 压缩旧日志为摘要时的输出上限
-  summarize_max_tokens: 2048
+  summarize_max_tokens: 1024
 
 # ---- 会话级 Token 用量与告警 ----
 session:
@@ -56,6 +59,27 @@ session:
   default_token_budget: 5000000
   # 本会话累计用量占预算达到这些百分比时，各向玩家提示一次（如 50%、80%、95%）
   token_warning_thresholds: [50, 80, 95]
+
+# ---- LLM 后端：多 Provider 与 Agent 路由 ----
+# 默认仅配置 Anthropic；取消下方注释可启用本地 LLM（vLLM / Ollama 等）。
+# 安装本地支持：pip install -e ".[local]"
+providers:
+  providers:
+    claude:
+      type: anthropic
+      # api_key: null  # 读取环境变量 ANTHROPIC_API_KEY
+    # local_llama:
+    #   type: openai_compatible
+    #   base_url: "http://localhost:8080/v1"
+    #   api_key: "none"
+    #   default_model: "meta-llama/Llama-3-8B-Instruct"
+  routing:
+    default: claude
+    agents: {}
+    # 示例：将轻量分类任务路由到本地模型
+    # agents:
+    #   KP监督: local_llama
+    #   记忆整理: local_llama
 
 # ---- HTTP 服务（run.py 启动 uvicorn；HOST/PORT 环境变量可覆盖）----
 server:

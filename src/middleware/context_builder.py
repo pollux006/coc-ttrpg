@@ -472,7 +472,7 @@ async def summarize_narrative(
     Returns:
         压缩后的摘要文本
     """
-    import anthropic
+    from ..llm.router import LLMRouter
 
     if not narrative_entries:
         return existing_summary
@@ -513,20 +513,15 @@ async def summarize_narrative(
     prompt = "\n".join(prompt_parts)
 
     _s = get_settings()
-    key = _s.effective_anthropic_api_key()
-    client = anthropic.AsyncAnthropic(api_key=key)
     model = os.getenv("CLAUDE_MODEL") or _s.llm.default_model
+    provider = LLMRouter.instance().get_provider("context_summarizer")
 
-    message = await client.messages.create(
+    summary, _usage = await provider.invoke(
+        system="",
+        messages=[{"role": "user", "content": prompt}],
         model=model,
         max_tokens=_s.context.summarize_max_tokens,
-        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7,
     )
-
-    # 提取文本响应
-    summary = ""
-    for block in message.content:
-        if block.type == "text":
-            summary += block.text
 
     return summary.strip()

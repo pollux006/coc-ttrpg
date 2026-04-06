@@ -9,9 +9,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-import anthropic
-
 from ..config import get_settings
+from ..llm.base import ProviderModelNotFoundError
 from ..middleware.token_tracker import TokenTracker
 from ..models.game_state import GameSession, NarrativeEntry, NPC
 from .base import BaseAgent
@@ -153,7 +152,7 @@ class KeeperSupervisorAgent(BaseAgent):
         saved_model = self.model
         text = ""
         try:
-            last_nf: Optional[anthropic.NotFoundError] = None
+            last_nf: Optional[ProviderModelNotFoundError] = None
             for mid in candidates:
                 self.model = mid
                 try:
@@ -161,7 +160,7 @@ class KeeperSupervisorAgent(BaseAgent):
                     if mid != saved_model:
                         logger.info("KP 监督已切换到可用模型: %s", mid)
                     break
-                except anthropic.NotFoundError as e:
+                except ProviderModelNotFoundError as e:
                     last_nf = e
                     logger.warning("KP 监督模型不可用（404）: %s", mid)
                     continue
@@ -169,7 +168,7 @@ class KeeperSupervisorAgent(BaseAgent):
                 if last_nf:
                     raise last_nf
                 raise RuntimeError("KP 监督：无可用模型候选")
-        except anthropic.NotFoundError:
+        except ProviderModelNotFoundError:
             logger.warning(
                 "KP 监督所有 Haiku 候选均 404，将回退规则路由",
                 exc_info=False,
